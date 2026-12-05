@@ -88,6 +88,16 @@ export function openJournal(path: string, byteLimit = 1024 * 1024) {
         throw error;
       }
     },
+    checkpoint(): Receipt {
+      if (closed || failed) throw new Error('Journal is unavailable');
+      try {
+        fdatasyncSync(file);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+      return {bytes, rows, sha256: hash.copy().digest('hex')};
+    },
     close(): Receipt | null {
       if (closed) throw new Error('Journal already closed');
       closed = true;
