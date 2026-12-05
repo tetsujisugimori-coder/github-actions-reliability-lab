@@ -119,6 +119,9 @@ export function noticeVerdict(trial: TrialPlan, supervisorBytes: Buffer, supervi
   }
   const exitBeforeComplete = observerExit.rows.length === 1 && !ledger.rows.some(row => row.type === 'complete');
   const callbackNs = received.rows[0]?.sourceNs;
+  const windows = ledger.rows.filter(row => row.source === 'supervisor' && row.type === 'window.elapsed');
+  if ((requested.rows.length === 1 && windows.length !== 1) ||
+    windows.some(row => row.payload.windowMs !== trial.windowMs)) invalidWire = true;
   const actual = !invalidWire && requested.coverage === 'OBSERVED'
     ? targetVerdict(supervisor, close, row => typeof row.payload.ok === 'boolean' ? row.payload.ok : undefined)
     : 'UNKNOWN';

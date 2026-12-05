@@ -28,7 +28,14 @@ function fixture(trial = makeTrial()) {
   const emit = recorder(plan.supervisor, row => parent.push(row),
     () => String(receiverNs += 1_000_000n));
   const write = recorder(plan.primary, row => local.push(row), () => String(sourceNs));
-  const own = (stage: string, payload: Payload = {}) => emit('supervisor', trial.target, stage, payload);
+  let windowSeen = false;
+  const own = (stage: string, payload: Payload = {}) => {
+    if (stage === 'window.elapsed') {
+      windowSeen = true;
+      payload = {windowMs: trial.windowMs, ...payload};
+    }
+    emit('supervisor', trial.target, stage, payload);
+  };
   const log = (stage: Stage, payload: Payload = {}) =>
     emit('observer', trial.target, stage, {scope: trial.scope, seq: ++wire, ...payload}, 'test', String(++sourceNs));
   log('armed', {listener: trial.mode !== 'masked'});
@@ -45,6 +52,7 @@ function fixture(trial = makeTrial()) {
     const {receipt} = pack(local);
     log('complete', {...receipt});
     own('observer.exit', {code: 0, signal: null});
+    if (!windowSeen) own('window.elapsed');
     return receipt;
   };
   const verdict = (receipt: Receipt | null = null) => {
@@ -65,6 +73,7 @@ test('complete notice requires matching receipt, verified primary rows and notic
 });
 test('observer exit after durable receive distinguishes loss of its primary writer', () => {
   const c = fixture(); c.log('received'); c.own('observer.exit', {code: 84, signal: null});
+  c.own('window.elapsed');
   const verdict = c.verdict();
   assert.equal(verdict.path, 'WITNESS_BEFORE_PRIMARY_LOSS');
   assert.equal(verdict.targetApi, 'UNKNOWN');
@@ -90,6 +99,7 @@ test('intentionally disabled listener is distinct from a missing witness', () =>
 test('explicit primary write error is distinguishable from process interruption', () => {
   const c = fixture(); c.log('received'); c.log('converted'); c.log('write.error'); c.close();
   c.own('observer.exit', {code: 83, signal: null});
+  c.own('window.elapsed');
   assert.equal(c.verdict().path, 'PRIMARY_WRITE_ERROR');
 });
 test('rejects wrong run, impossible order, duplicate receipt and wrong target', () => {
@@ -139,6 +149,15 @@ test('rejects milestone after observer exit even with a valid hash', () => {
 test('disabled listener cannot send a received witness', () => {
   const c = fixture(makeTrial('masked'));
   c.capture(); c.close();
+  const outcome = c.verdict(c.finish());
+  assert.equal(outcome.path, 'PATH_ERROR');
+  assert.equal(outcome.targetApi, 'UNKNOWN');
+});
+
+test('window mismatch cannot convert late receive into an apparent success', () => {
+  const c = fixture();
+  c.jump(150_000_000n);
+  c.capture(); c.close(); c.own('window.elapsed', {windowMs: 500});
   const outcome = c.verdict(c.finish());
   assert.equal(outcome.path, 'PATH_ERROR');
   assert.equal(outcome.targetApi, 'UNKNOWN');
