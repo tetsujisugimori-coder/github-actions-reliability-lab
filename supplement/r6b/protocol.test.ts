@@ -19,7 +19,7 @@ const pack = (rows: readonly Event[]) => {
   return {bytes, receipt: {rows: rows.length, bytes: bytes.length,
     sha256: createHash('sha256').update(bytes).digest('hex')}};
 };
-function fixture(trial = makeTrial()) {
+function fixture(trial = makeTrial(), listener: Payload = {listener: trial.mode !== 'masked'}) {
   const plan = plans(trial);
   const parent: Event[] = [], local: Event[] = [];
   let receiverNs = 0n;
@@ -38,7 +38,7 @@ function fixture(trial = makeTrial()) {
   };
   const log = (stage: Stage, payload: Payload = {}) =>
     emit('observer', trial.target, stage, {scope: trial.scope, seq: ++wire, ...payload}, 'test', String(++sourceNs));
-  log('armed', {listener: trial.mode !== 'masked'});
+  log('armed', listener);
   log('request');
   const capture = () => {
     log('received');
@@ -55,9 +55,9 @@ function fixture(trial = makeTrial()) {
     if (!windowSeen) own('window.elapsed');
     return receipt;
   };
-  const verdict = (receipt: Receipt | null = null) => {
+  const verdict = (receipt: Receipt | null = null, legacyPilot = false) => {
     const result = pack(parent);
-    return noticeVerdict(trial, result.bytes, result.receipt, pack(local).bytes, receipt);
+    return noticeVerdict(trial, result.bytes, result.receipt, pack(local).bytes, receipt, {legacyPilot});
   };
   return {capture, close, finish, verdict, log, own, local,
     jump: (deltaNs: bigint) => {receiverNs += deltaNs;}};
@@ -161,4 +161,39 @@ test('window mismatch cannot convert late receive into an apparent success', () 
   const outcome = c.verdict(c.finish());
   assert.equal(outcome.path, 'PATH_ERROR');
   assert.equal(outcome.targetApi, 'UNKNOWN');
+});
+
+function pilotTrial(mode: Mode = 'browser') {
+  const trial = makeTrial(mode);
+  Object.assign(trial.identity, {
+    experiment: 'R6-B-supervisor',
+    commit: 'cac3f45388880ef3bb84afe4507c47efa1f149b1',
+    tree: 'c4ade1896a643f706c454ac3b11bf920b4eec0ff',
+  });
+  return trial;
+}
+
+test('initial pilot replay reads a missing listener flag without certifying capability', () => {
+  const trial = pilotTrial();
+  const c = fixture(trial, {});
+  c.capture(); c.close();
+  const receipt = c.finish();
+  assert.equal(c.verdict(receipt).path, 'PATH_ERROR');
+  const result = c.verdict(receipt, true);
+  assert.equal(result.path, 'COMPLETE');
+  assert.equal(result.listenerCapability, 'LEGACY_UNVERIFIED');
+  assert.throws(() => wireGuard(trial)({scope: trial.scope, target: trial.target, seq: 1,
+    monoNs: '11', stage: 'armed'}), /listener capability/);
+});
+
+test('an unrelated identity cannot opt in and an explicit contradiction still fails', () => {
+  assert.throws(() => fixture(makeTrial(), {}).verdict(null, true), /initial R6-B pilot/);
+  for (const listener of [false, null, 'true']) {
+    const c = fixture(pilotTrial(), {listener});
+    c.capture(); c.close();
+    assert.equal(c.verdict(c.finish(), true).path, 'PATH_ERROR');
+  }
+  const masked = fixture(pilotTrial('masked'), {});
+  masked.capture(); masked.close();
+  assert.equal(masked.verdict(masked.finish(), true).path, 'PATH_ERROR');
 });

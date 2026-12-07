@@ -29,4 +29,6 @@ Node 24.22.3、npm 11.19.1、TypeScript 5.9.3、Playwright 1.58.2。既存R5-A�
     node supplement/r6b/run.ts webkit /path/to/new-result bounded SOURCE_HEAD SOURCE_TREE ENV_ID
     node supplement/r6b/lattice-probe.mjs /path/to/math-dist /path/to/new-result bounded MATH_HEAD MATH_TREE
 
+初期予備 `nt-pilot` の保存済み原票には `armed.listener` がない。保全済みZIPの来歴と原票を照合したうえで、この世代を再生する場合は `noticeVerdict(trial, supervisorBytes, supervisorReceipt, primaryBytes, primaryReceipt, {legacyPilot: true})` を使う。対象は元の計画に記録された実験名と固定コミット・treeに限定する。判定に使える観測を再生し、保存されていないリスナー能力は `LEGACY_UNVERIFIED` として返す。明示的な値の不整合、試行ID・原票・受領票の矛盾は従来どおり拒否する。現行形式の再生と実行時の受信検証は既定の厳格な検証を使う。
+
 [統合順序と受入条件](integration.md)

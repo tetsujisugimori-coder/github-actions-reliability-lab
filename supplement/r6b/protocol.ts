@@ -16,6 +16,10 @@ const digest = (value: Buffer) => createHash('sha256').update(value).digest('hex
 const object = (x: unknown): x is Record<string, unknown> =>
   typeof x === 'object' && x !== null && !Array.isArray(x);
 
+// The initial archived pilot predates the explicit listener witness.
+const pilotCommit = 'cac3f45388880ef3bb84afe4507c47efa1f149b1';
+const pilotTree = 'c4ade1896a643f706c454ac3b11bf920b4eec0ff';
+
 export interface TrialPlan {
   scope: string;
   identity: Identity;
@@ -50,6 +54,10 @@ export function plans(trial: TrialPlan) {
 }
 
 export function wireGuard(trial: TrialPlan) {
+  return witnessGuard(trial, false);
+}
+
+function witnessGuard(trial: TrialPlan, legacyPilot: boolean) {
   let seq = 0;
   let mono = 0n;
   const seen = new Set<Stage>();
@@ -69,7 +77,8 @@ export function wireGuard(trial: TrialPlan) {
       (milestone(stage) && predecessor !== undefined && !seen.has(predecessor)) ||
       (allowedBeforeComplete.includes(stage) && !seen.has('request') && stage !== 'write.error') ||
       (stage === 'complete' && !seen.has('close.result'))) throw new Error('Invalid witness order');
-    if (stage === 'armed' && row.listener !== (trial.mode !== 'masked')) throw new Error('Invalid listener capability');
+    if (stage === 'armed' && row.listener !== (trial.mode !== 'masked') &&
+      !(legacyPilot && !Object.hasOwn(row, 'listener'))) throw new Error('Invalid listener capability');
     if (stage === 'close.result' && typeof row.ok !== 'boolean') throw new Error('Invalid close result');
     if (stage === 'browser.exit' && !(
       (typeof row.code === 'number' && Number.isSafeInteger(row.code) && row.signal === null) ||
@@ -91,7 +100,11 @@ export function wireGuard(trial: TrialPlan) {
 }
 
 export function noticeVerdict(trial: TrialPlan, supervisorBytes: Buffer, supervisorReceipt: Receipt | null,
-  primaryBytes: Buffer, primaryReceipt: Receipt | null) {
+  primaryBytes: Buffer, primaryReceipt: Receipt | null, {legacyPilot = false} = {}) {
+  if (legacyPilot && (trial.identity.experiment !== 'R6-B-supervisor' ||
+    trial.identity.commit !== pilotCommit || trial.identity.tree !== pilotTree)) {
+    throw new Error('Legacy replay requires the initial R6-B pilot identity');
+  }
   const {supervisor, primary} = plans(trial);
   const ledger = replay(supervisor, supervisorBytes, supervisorReceipt);
   const local = replay(primary, primaryBytes, primaryReceipt);
@@ -104,7 +117,8 @@ export function noticeVerdict(trial: TrialPlan, supervisorBytes: Buffer, supervi
   const persisted = observeWitness('persisted');
   const primaryNotice = observe(local, primary, {source: 'observer', target: trial.target, type: 'notice'});
   const observerExit = observe(ledger, supervisor, {source: 'supervisor', target: trial.target, type: 'observer.exit'});
-  const validateWire = wireGuard(trial);
+  const validateWire = witnessGuard(trial, legacyPilot);
+  let legacyListener = false;
   let invalidWire = ledger.rows.some(row => ['wire.rejected', 'supervisor.timeout', 'ack.error'].includes(row.type));
   const supervisorExits = ledger.rows.filter(row => row.source === 'supervisor' && row.type === 'observer.exit');
   const exitSequence = supervisorExits[0]?.receivedSeq ?? Infinity;
@@ -113,8 +127,9 @@ export function noticeVerdict(trial: TrialPlan, supervisorBytes: Buffer, supervi
     if (row.receivedSeq > exitSequence) invalidWire = true;
     const {bytes, rows, sha256, ...witnessPayload} = row.payload;
     try {
-      validateWire({...witnessPayload, stage: row.type, target: row.target, monoNs: row.sourceNs,
+      const witness = validateWire({...witnessPayload, stage: row.type, target: row.target, monoNs: row.sourceNs,
         ...(row.type === 'complete' ? {receipt: {bytes, rows, sha256}} : {})});
+      if (witness.stage === 'armed' && !Object.hasOwn(witness, 'listener')) legacyListener = true;
     } catch {invalidWire = true;}
   }
   const exitBeforeComplete = observerExit.rows.length === 1 && !ledger.rows.some(row => row.type === 'complete');
@@ -154,5 +169,6 @@ export function noticeVerdict(trial: TrialPlan, supervisorBytes: Buffer, supervi
   else path = 'COMPLETE';
   return {targetApi: actual, browserOwnedExit: browserExitedNormally, observerExit: observerExit.rows[0]?.payload ?? null,
     path, supervisorStorage: ledger.storage, primaryStorage: local.storage,
-    withinDeadline, matchedNotice, receiptMatchesWitness, firstActualTarget: 'UNKNOWN', cause: 'UNKNOWN'};
+    withinDeadline, matchedNotice, receiptMatchesWitness, firstActualTarget: 'UNKNOWN', cause: 'UNKNOWN',
+    ...(legacyListener && !invalidWire && ledger.storage === 'OBSERVED' ? {listenerCapability: 'LEGACY_UNVERIFIED' as const} : {})};
 }
