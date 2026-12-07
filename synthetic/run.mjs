@@ -11,10 +11,13 @@ import {judge, parseEvents} from './judge.mjs';
 import {sampler} from './resources.mjs';
 
 const args = process.argv.slice(2);
-if (args.length !== 2 || !['chromium', 'webkit'].includes(args[0])) {
-  throw new Error('Usage: node run.mjs <chromium|webkit> <new-output-directory>');
+if (args.length < 2 || args.length > 3 || ![undefined, 'load-only'].includes(args[2]) || !['chromium', 'webkit'].includes(args[0])) {
+  throw new Error('Usage: node run.mjs <chromium|webkit> <new-output-directory> [load-only]');
 }
-const [engine, destination] = args;
+const [engine, destination, study] = args;
+const loadOnly = study === 'load-only';
+const expectedRepetitions = process.env.SYNTHETIC_REPETITIONS ?? '20';
+if (loadOnly && !['2', '20'].includes(expectedRepetitions)) throw new Error('Use 2 pilot or 20 final blocks');
 const output = resolve(destination);
 mkdirSync(output);
 const json = (file, object) => writeFileSync(join(output, file),
@@ -33,8 +36,8 @@ const playwrightPackage = process.env.SYNTHETIC_PLAYWRIGHT ?
   join(process.env.SYNTHETIC_PLAYWRIGHT, 'package.json') : 'playwright/package.json';
 const playwrightVersion = require(playwrightPackage).version;
 const executablePath = engine === 'chromium' ? process.env.SYNTHETIC_CHROMIUM : undefined;
-const limits = {cases: 35, workers: 1, operationMs: 2500, caseMs: 6500, launchMs: 12000,
-  suiteMs: 150000, logBytesPerCase: 131072, sampledRssMiB: 1400, stopWindowMs, periodMs,
+const limits = {cases: loadOnly ? Number(expectedRepetitions) * 6 : 35, workers: 1, operationMs: 2500, caseMs: 6500, launchMs: 12000,
+  suiteMs: loadOnly ? 220000 : 150000, logBytesPerCase: 131072, sampledRssMiB: 1400, stopWindowMs, periodMs,
   sampleIntervalMs: 80};
 const environment = {
   executionPlace: process.env.SYNTHETIC_EXECUTION_PLACE ?? 'local-isolated',
@@ -54,7 +57,24 @@ const fingerprint = (value) => createHash('sha256').update(JSON.stringify(value)
 const html = readFileSync(new URL('./app.html', import.meta.url), 'utf8');
 const javascript = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
 const url = 'http://synthetic.invalid';
-const plans = [...browserCases, ...benchmarkCases];
+// Each condition appears once per block. A fixed seed Fisher–Yates shuffle
+// changes position within blocks without changing the six-condition mix.
+function loadPlan(repetitions) {
+  let seed = 27042026;
+  return Array.from({length: repetitions}, (_, block) => {
+    const units = benchmarkCases.slice(0, 6).map((item) => ({
+      ...item, id: item.id.replace(/-1$/, '-' + (block + 1)), block: block + 1,
+    }));
+    for (let i = units.length - 1; i > 0; i--) {
+      seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+      const j = seed % (i + 1);
+      [units[i], units[j]] = [units[j], units[i]];
+    }
+    return units;
+  }).flat();
+}
+const plans = loadOnly ? loadPlan(Number(expectedRepetitions)) : [...browserCases, ...benchmarkCases];
+if (loadOnly) json('load-plan.json', {seed: 27042026, plans});
 
 function logger(path, scope) {
   const fd = openSync(path, 'wx');
@@ -100,6 +120,7 @@ async function runCase(browser, plan, environment_fingerprint) {
   const log = logger(path, scope);
   const points = {};
   const durations = [];
+  let clockBracket;
   const usage = sampler();
   let sampling;
   let context;
@@ -174,6 +195,12 @@ async function runCase(browser, plan, environment_fingerprint) {
     const act = async (control, clickIndex = 1) => {
       const button = page.getByRole('button', {name: control, exact: false});
       const box = control === 'stop' && plan.fault === 'delivery' ? await button.boundingBox() : null;
+      if (loadOnly && control === 'stop') {
+        const hostStart = performance.now();
+        const pageClock = await page.evaluate(() => performance.now());
+        const hostEnd = performance.now();
+        clockBracket = {hostStart, hostEnd, pageClock};
+      }
       log.host(activeOperation, 'request', {control, clickIndex});
       const start = performance.now();
       if (box) await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
@@ -263,6 +290,23 @@ async function runCase(browser, plan, environment_fingerprint) {
     e.operation_id === ids.start && e.data.cause === 'automatic');
   const handlerStart = rows.find((e) => e.event_name === 'handler-start' && e.operation_id === ids.stop);
   const handlerEnd = rows.find((e) => e.event_name === 'handler-end' && e.operation_id === ids.stop);
+  const stopRequest = rows.find((e) => e.event_name === 'request' && e.operation_id === ids.stop);
+  const stopReception = rows.find((e) => e.event_name === 'received' && e.operation_id === ids.stop);
+  const requestToReceptionMs = clockBracket && stopReception && stopRequest ? (() => {
+    const difference = stopReception.monotonic_timestamp - clockBracket.pageClock -
+      stopRequest.monotonic_timestamp;
+    // Add one millisecond on either side for timestamp quantization. The local
+    // rate is assumed effectively equal for this short bracket, never synced globally.
+    return [Math.max(0, difference + clockBracket.hostStart - 1), difference + clockBracket.hostEnd + 1];
+  })() : null;
+  const reservations = new Map();
+  const timerDelayMs = [];
+  for (const row of rows) {
+    if (row.event_name === 'timer-reserve') reservations.set(row.data.timer_id, row.monotonic_timestamp);
+    if (row.event_name === 'timer-fire' && reservations.has(row.data.timer_id)) {
+      timerDelayMs.push(row.monotonic_timestamp - reservations.get(row.data.timer_id) - periodMs);
+    }
+  }
   const elapsedBrowser = (a, b) => a && b ? b.monotonic_timestamp - a.monotonic_timestamp : null;
   const result = {
     scope, plan, assessment, error, diagnostics,
@@ -271,6 +315,7 @@ async function runCase(browser, plan, environment_fingerprint) {
       points['window-end'].clock - points['after-stop'].clock : null,
     metrics: {
       durationMs: performance.now() - started, durations, ...processUsage, bytes: statSync(path).size,
+      ...(loadOnly ? {clockBracket, requestToReceptionMs, timerDelayMs, traceBytes: null} : {}),
       activeGenerationPeriodMs: active && begin && active.internal.generation > begin.internal.generation ?
         (active.clock - begin.clock) / (active.internal.generation - begin.internal.generation) : null,
       directGenerationIntervalsMs: startAdvances.slice(1).map((r, i) => elapsedBrowser(startAdvances[i], r)),
