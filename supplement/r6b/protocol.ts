@@ -120,7 +120,8 @@ export function noticeVerdict(trial: TrialPlan, supervisorBytes: Buffer, supervi
   const observerExit = observe(ledger, supervisor, {source: 'supervisor', target: trial.target, type: 'observer.exit'});
   const validateWire = witnessGuard(trial, legacyPilot);
   let legacyListener = false;
-  let invalidWire = ledger.rows.some(row => ['wire.rejected', 'supervisor.timeout', 'ack.error'].includes(row.type));
+  let invalidWire = ledger.rows.some(row => row.phase !== 'test' ||
+    ['wire.rejected', 'supervisor.timeout', 'ack.error'].includes(row.type));
   const supervisorExits = ledger.rows.filter(row => row.source === 'supervisor' && row.type === 'observer.exit');
   const exitSequence = supervisorExits[0]?.receivedSeq ?? Infinity;
   if (supervisorExits.length > 1) invalidWire = true;
