@@ -81,7 +81,7 @@ test('observer exit after durable receive distinguishes loss of its primary writ
 });
 test('OS exit, target closure and missing notification are independent', () => {
   const c = fixture(); c.close(); c.log('browser.exit', {code: 0, signal: null});
-  c.own('window.elapsed'); const result = c.verdict(c.finish());
+  c.jump(100_000_000n); c.own('window.elapsed'); const result = c.verdict(c.finish());
   assert.equal(result.path, 'WITNESS_DEADLINE');
   assert.equal(result.browserOwnedExit, 'PASS');
   assert.equal(result.targetApi, 'PASS');
@@ -196,4 +196,16 @@ test('an unrelated identity cannot opt in and an explicit contradiction still fa
   const masked = fixture(pilotTrial('masked'), {});
   masked.capture(); masked.close();
   assert.equal(masked.verdict(masked.finish(), true).path, 'PATH_ERROR');
+});
+
+test('timer flags cannot prove the receiver reached its deadline', () => {
+  const c = fixture(); c.close(); c.own('window.elapsed');
+  assert.equal(c.verdict(c.finish()).path, 'WITNESS_UNKNOWN');
+});
+test('the supervisor timer does not extend an exited listener', () => {
+  const c = fixture(); c.close();
+  c.log('complete', pack([]).receipt);
+  c.own('observer.exit', {code: 0, signal: null});
+  c.jump(100_000_000n); c.own('window.elapsed');
+  assert.equal(c.verdict(pack([]).receipt).path, 'WITNESS_INTERRUPTED');
 });

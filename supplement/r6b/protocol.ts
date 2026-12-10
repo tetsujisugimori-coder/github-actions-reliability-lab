@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {evaluateWindow} from '../observation/evidence-contract.cjs';
 import {observe, replay, targetVerdict} from '../r6a/core.ts';
 import type {Identity, Plan, Receipt} from '../r6a/core.ts';
 
@@ -143,7 +144,6 @@ export function noticeVerdict(trial: TrialPlan, supervisorBytes: Buffer, supervi
   const browserExit = observeWitness('browser.exit');
   const browserExitedNormally = invalidWire ? 'UNKNOWN' : targetVerdict(supervisor, browserExit, row =>
     row.payload.code === 0 && row.payload.signal === null);
-  const windowEnded = observe(ledger, supervisor, {source: 'supervisor', target: trial.target, type: 'window.elapsed'});
   const completed = observeWitness('complete');
   const receiptMatchesWitness = primaryReceipt !== null && completed.coverage === 'OBSERVED' &&
     completed.rows[0]?.payload.bytes === primaryReceipt.bytes &&
@@ -153,16 +153,27 @@ export function noticeVerdict(trial: TrialPlan, supervisorBytes: Buffer, supervi
   const matchedNotice = primaryNotice.coverage === 'OBSERVED' && callbackNs !== undefined &&
     primaryNotice.rows[0]?.payload.scope === trial.scope &&
     primaryNotice.rows[0]?.payload.callbackNs === callbackNs;
-  const withinDeadline = requested.coverage === 'OBSERVED' && received.coverage === 'OBSERVED' &&
-    requested.rows.length === 1 && received.rows.length === 1 &&
-    BigInt(received.rows[0]!.receivedNs) - BigInt(requested.rows[0]!.receivedNs) <= BigInt(trial.windowMs) * 1_000_000n;
+  const request = requested.rows[0];
+  const arrival = received.rows[0];
+  const exit = supervisorExits[0];
+  const window = windows[0];
+  const point = (row: typeof request) => row && ({clock: row.receiverClock, ns: row.receivedNs});
+  // Once the listener exits, the supervisor timer alone cannot extend its coverage.
+  const boundary = exit && (!window || exit.receivedSeq < window.receivedSeq) ? 'INTERRUPTED' : 'CLEAN';
+  const end = boundary === 'INTERRUPTED' ? exit : ledger.rows.at(-1);
+  const timing = ledger.storage === 'OBSERVED' && !invalidWire
+    ? evaluateWindow({request: point(request), receive: point(arrival), end: point(arrival ? ledger.rows.at(-1) : end),
+      boundary, deadlineMs: trial.windowMs}) : 'UNKNOWN';
+  const withinDeadline = timing === 'WITHIN';
   let path: string;
   if (ledger.storage !== 'OBSERVED' || invalidWire || local.storage === 'PATH_ERROR') path = 'PATH_ERROR';
   else if (trial.mode === 'masked') path = 'DISABLED_CONTROL';
   else if (observeWitness('write.error').coverage === 'OBSERVED') path = 'PRIMARY_WRITE_ERROR';
   else if (exitBeforeComplete) path = callbackNs === undefined ? 'OBSERVER_ENDED_BEFORE_WITNESS' :
     (persisted.coverage === 'OBSERVED' ? 'OBSERVER_ENDED_WITHOUT_FINAL_RECEIPT' : 'WITNESS_BEFORE_PRIMARY_LOSS');
-  else if (!callbackNs) path = windowEnded.coverage === 'OBSERVED' ? 'WITNESS_DEADLINE' : 'WITNESS_UNKNOWN';
+  else if (!callbackNs) path = timing === 'NOT_OBSERVED_BY_END' && window && request &&
+    BigInt(window.receivedNs) - BigInt(request.receivedNs) >= BigInt(trial.windowMs) * 1_000_000n
+    ? 'WITNESS_DEADLINE' : timing === 'INTERRUPTED' ? 'WITNESS_INTERRUPTED' : 'WITNESS_UNKNOWN';
   else if (!withinDeadline) path = 'WITNESS_LATE';
   else if (converted.coverage !== 'OBSERVED' || persisted.coverage !== 'OBSERVED' ||
     !receiptMatchesWitness || !matchedNotice) path = 'PRIMARY_UNVERIFIED';
