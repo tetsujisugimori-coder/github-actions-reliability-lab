@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {replay} from '../r6a/core.ts';
 import {verifyCheckpoints} from '../r6b/checkpoints.ts';
 import {plans} from '../r6b/protocol.ts';
-import webkit from './webkit-evidence-contract.cjs';
+import webkit from '../observation/evidence-contract.cjs';
 
 export const deadlineMs = 250;
 const limit = 96 * 1024;
@@ -26,8 +26,15 @@ function fileReceipt(bytes, receipt) {
   return exact ? 'PASS' : 'FAIL';
 }
 
+function canonicalRows(bytes) {
+  const rows = webkit.parseJournal(bytes);
+  const canonical = rows.map(row => JSON.stringify(row) + '\n').join('');
+  if (!bytes.equals(Buffer.from(canonical))) throw new Error('noncanonical R6-C journal');
+  return rows;
+}
+
 function terminalReplay(plan, trial, bytes) {
-  webkit.parseJournal(bytes);
+  canonicalRows(bytes);
   const ledger = replay(plan, bytes, null);
   if (ledger.errors.length) throw new Error(ledger.errors[0]);
   const events = new Map();
@@ -49,8 +56,16 @@ function terminalReplay(plan, trial, bytes) {
 // The caller supplies the prior trial plan. Reports are inputs to compare, never
 // sources of timing, operation, or checkpoint evidence.
 export function replayTrial(trial, {journal, journalReceipt = null, index, indexReceipt = null, claimedWindow = null}) {
+  const {identity} = trial;
+  const labels = ['executionId', 'testId', 'environmentFingerprint', 'mountId', 'operationId'];
+  const hash = /^[a-f0-9]{40}$/;
   if (trial.windowMs !== deadlineMs || typeof trial.scope !== 'string' || !trial.scope ||
-      trial.identity.experiment !== 'R6-C-supervisor') {
+      !['page', 'context', 'browser'].includes(trial.target) ||
+      identity?.experiment !== 'R6-C-supervisor' ||
+      !Number.isSafeInteger(identity.attempt) || identity.attempt < 1 ||
+      typeof identity.commit !== 'string' || !hash.test(identity.commit) ||
+      typeof identity.tree !== 'string' || !hash.test(identity.tree) ||
+      !labels.every(key => typeof identity[key] === 'string' && identity[key].trim())) {
     throw new Error('R6-C requires its own prior plan and fixed 250 ms window');
   }
   if (![journal, index].every(bytes => Buffer.isBuffer(bytes) && bytes.length <= limit)) {
@@ -66,8 +81,8 @@ export function replayTrial(trial, {journal, journalReceipt = null, index, index
   let error = null;
   try {
     if (Object.values(byteIntegrity).includes('FAIL')) throw new Error('file receipt mismatch');
-    const checkpointRows = webkit.parseJournal(indexReceipt ? index : completeLines(index));
-    if (journalReceipt) webkit.parseJournal(journal);
+    const checkpointRows = canonicalRows(indexReceipt ? index : completeLines(index));
+    if (journalReceipt) canonicalRows(journal);
     checkpoint = verifyCheckpoints(trial, journal, index, indexReceipt);
     if (checkpoint.status === 'PATH_ERROR') throw new Error('checkpoint index mismatch');
     const sealed = checkpoint.status === 'COMPLETE' &&
@@ -76,7 +91,10 @@ export function replayTrial(trial, {journal, journalReceipt = null, index, index
     const {events, rows} = terminalReplay(plans(trial).supervisor, trial, trusted);
     if (rows.some((row, i) => {
       const entry = checkpointRows[i];
-      return entry.sourceNs !== entry.receivedNs || BigInt(entry.receivedNs) < BigInt(row.receivedNs);
+      const clock = BigInt(entry.receivedNs);
+      const next = rows[i + 1];
+      return entry.phase !== 'test' || entry.sourceNs !== entry.receivedNs ||
+        clock < BigInt(row.receivedNs) || (next && clock > BigInt(next.receivedNs));
     })) throw new Error('checkpoint precedes its journal event or has contradictory clock samples');
     const request = events.get('request');
     const receive = events.get('received');

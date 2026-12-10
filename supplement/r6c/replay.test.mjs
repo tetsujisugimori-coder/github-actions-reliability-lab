@@ -159,3 +159,19 @@ for (const [gate, ackCount, recoveredRows, completion] of [
     }
   });
 }
+
+test('an invalid fixed plan cannot authorize even matching journal identities', () => {
+  const bad = trial();
+  bad.identity.attempt = -1;
+  assert.throws(() => replayTrial(bad, sample({trialPlan: bad})), /fixed 250 ms/);
+});
+
+test('duplicated JSON members with matching receipt remain invalid evidence', () => {
+  const original = sample({arrive: 25});
+  const journal = Buffer.from(original.journal.toString().replace('"type":"request"', '"type":"received","type":"request"'));
+  const result = replayTrial(trial(), {...original, journal,
+    journalReceipt: receipt(journal, original.journalReceipt.rows)});
+  assert.equal(result.byteIntegrity.journal, 'PASS');
+  assert.match(result.error, /noncanonical/);
+  assert.equal(result.window, 'UNKNOWN');
+});
