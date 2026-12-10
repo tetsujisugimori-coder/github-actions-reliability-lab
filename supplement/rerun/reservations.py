@@ -121,6 +121,9 @@ class Ledger:
                 require(row is not None and isinstance(checkout, dict), "checkout evidence required")
                 validated_plan(json.loads(row["plan"]), checkout)
                 self.guard_budget(db)
+                for earlier in db.execute("SELECT * FROM attempts WHERE experiment=? AND attempt < ?",
+                                          (key, attempt)):
+                    verify_evidence(earlier)
             updated = db.execute("UPDATE attempts SET state=? WHERE experiment=? AND attempt=? AND state=?",
                                  (destination, key, attempt, source))
             require(updated.rowcount == 1, "invalid transition")
