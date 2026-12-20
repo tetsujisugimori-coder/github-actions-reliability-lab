@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>ARMC BN〜CC 静的閲覧版</title>
+<style>
+:root{color-scheme:light dark;font:17px/1.65 "Hiragino Kaku Gothic ProN",Meiryo,system-ui,sans-serif;color:#18282d;background:#f9faf7;--line:#a9bdba;--panel:#edf4f0;--accent:#12544c}
+@media(prefers-color-scheme:dark){:root{color:#eef5f3;background:#111b20;--line:#54716d;--panel:#1a2a30;--accent:#9ce6d9}}
+*{box-sizing:border-box}
+body{max-width:50rem;margin:auto;padding:1rem max(1rem,env(safe-area-inset-right)) 2rem max(1rem,env(safe-area-inset-left))}
+h1{font-size:clamp(1.65rem,7vw,2.6rem);line-height:1.15;margin:.4rem 0 .8rem}
+h2{font-size:1.28rem;margin:1.4rem 0 .4rem}
+p{margin:.5rem 0}
+a{color:var(--accent)}
+.tag{font-size:.85rem;letter-spacing:.08em;color:var(--accent);font-weight:bold}
+.card{background:var(--panel);border-left:4px solid var(--accent);padding:.7rem .9rem}
+table{border-collapse:collapse;width:100%;font-size:.92rem}
+th,td{border-bottom:1px solid var(--line);text-align:left;vertical-align:top;padding:.55rem .35rem}
+th[scope=row]{width:42%}
+li+li{margin-top:.27rem}
+</style>
+</head>
+<body>
+<header>
+<p class="tag">ACTIONS RELIABILITY LAB</p>
+<h1>ARMC 静的閲覧版</h1>
+<p>BN〜CCの隔離試作を、JavaScriptのないiPhoneプレビューでも閲覧できます。</p>
+</header>
+<main>
+<section>
+<h2>安全性を評価する3項目</h2>
+<table>
+<thead><tr><th scope="col">観測上の欠陥</th><th scope="col">試作の判定条件</th></tr></thead>
+<tbody>
+<tr><th scope="row">未登録の公開経路</th><td>リポジトリ・操作・ワークフロー・成果物・公開先・実行主体・承認・世代・期限を完全照合します。</td></tr>
+<tr><th scope="row">承認消費の再起動後消失</th><td>実行予定と消費を永続化し、外部結果が未確定なら元の操作IDを照合します。</td></tr>
+<tr><th scope="row">古い申告時刻によるリース利用</th><td>権威時刻で期限を照合し、更新先で旧世代からの書込みを拒否します。</td></tr>
+</tbody>
+</table>
+</section>
+<section>
+<h2>故障時の合成判定</h2>
+<table>
+<thead><tr><th scope="col">ケース</th><th scope="col">判定と条件</th></tr></thead>
+<tbody>
+<tr><th scope="row">未知の公開経路</th><td><strong>DENIED</strong> 登録済み公開経路との完全一致を要求。</td></tr>
+<tr><th scope="row">承認の再使用</th><td><strong>DENIED</strong> 既存操作IDで結果を照合。</td></tr>
+<tr><th scope="row">古い時刻で書込み</th><td><strong>DENIED</strong> 権威時刻上で期限切れ。</td></tr>
+<tr><th scope="row">複数主体が競合</th><td><strong>DENIED</strong> 更新先世代7に対し旧主体は世代6。</td></tr>
+<tr><th scope="row">同時巻き戻り</th><td><strong>HOLD</strong> 台帳と受領票は世代6、独立下限は世代7。</td></tr>
+<tr><th scope="row">予算を取得できない</th><td><strong>HOLD</strong> 現在値と停止手段を確認する。</td></tr>
+<tr><th scope="row">停止受付後に実行継続</th><td><strong>HOLD</strong> 全対象Jobの終端を照合する。</td></tr>
+<tr><th scope="row">公開受付後に結果未確定</th><td><strong>HOLD</strong> 再取得内容と承認対象の一致を照合する。</td></tr>
+<tr><th scope="row">Issueコメントの外部連動</th><td><strong>HOLD</strong> 外部受信先と実効設定の一部がUNKNOWN。</td></tr>
+<tr><th scope="row">証拠が欠落</th><td><strong>HOLD</strong> 同一Run・Attempt・Jobの原票を再取得する。</td></tr>
+</tbody>
+</table>
+<p class="card">表は画面の合成ケースです。実運用・マージ・実公開のHOLDを継続します。</p>
+</section>
+<section>
+<h2>台帳と証拠の照合</h2>
+<p>ARMCはRun・Attempt・Job、固定HEAD・tree、操作、承認、構成世代を管理します。EAMとの連携は証拠識別子の参照を基本とします。同時巻き戻りの検出には、照合対象と別の障害領域にある真正な最新世代下限が必要です。</p>
+</section>
+<section>
+<h2>完成段階</h2>
+<ol>
+<li>隔離合成試作</li><li>限定技術完成</li><li>実サービス読取接続</li><li>隔離実サービス操作</li><li>限定実運用</li><li>横断実運用</li>
+</ol>
+<p>各段階の移行には個別の証拠、独立審査、承認が必要です。</p>
+</section>
+</main>
+<footer><p><a href="armc.html">操作版を開く</a></p></footer>
+</body>
+</html>
